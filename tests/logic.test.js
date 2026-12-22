@@ -176,3 +176,9 @@ test('parseBackupPayload de-duplicates ids, trims long names and sanitizes logs'
   assert.equal(out[0].name.length, 60);
   assert.deepEqual(out[0].log, { '2026-11-01': true });
 });
+
+
+test('parseBackupPayload accepts version 1 and rejects unknown versions', () => {
+  assert.equal(L.parseBackupPayload('{"version":1,"habits":[]}').length, 0);
+  assert.throws(() => L.parseBackupPayload('{"version":2,"habits":[]}'), /Unsupported backup version/);
+});

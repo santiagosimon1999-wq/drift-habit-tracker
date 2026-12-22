@@ -24,7 +24,7 @@ Drift is a responsive personal habit tracker built with vanilla HTML, CSS, and J
 - Motivational messages
 - Persistent `localStorage` data
 - JSON backup export
-- JSON backup import
+- JSON backup import with a recovery copy of existing habits before replacement
 - Responsive layout for desktop and mobile
 - Installable PWA that works offline
 - Reorder, pause or archive habits without losing their history
@@ -78,7 +78,7 @@ The app is installable and works offline once loaded over HTTP(S) (the service w
 
 - Habit data stays in your browser’s `localStorage` under the key `drift-habits`.
 - There are no accounts and no cloud database in this version.
-- You can export a JSON backup at any time and import it later on the same or another browser.
+- You can export a JSON backup at any time and import it later on the same or another browser. Importing replaces the current habits only after both a local recovery snapshot (when there are existing habits) and the new data are saved. Export Previous Backup downloads the last recovery snapshot for manual re-import. Backups are limited to 10 MiB; browser storage limits may be lower. Keep exported files separately because clearing browser storage also clears recovery data.
 
 ## What I Learned
 
