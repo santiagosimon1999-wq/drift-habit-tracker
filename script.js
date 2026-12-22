@@ -30,6 +30,8 @@ const QUOTES = [
 ];
 
 const BACKUP_VERSION = 1;
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+const RECOVERY_KEY = 'drift-pre-import-backup';
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const DOW_LABELS_MON = ['MON','TUE','WED','THU','FRI','SAT','SUN'];
 const DOW_LABELS_SUN = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
@@ -40,7 +42,6 @@ let editingId = null;
 let historyId = null;
 let historyCursor = null; // { year, month } month is 0-11
 let noteDate = null; // YYYY-MM-DD the history note field is editing
-let pendingImportHabits = null;
 let confirmResolver = null;
 let modalReturnFocus = null;
 let renderedDay = null;
@@ -778,12 +779,12 @@ function setBackupMsg(text, isError){
   el.className = 'backup-msg' + (text ? (isError ? ' error' : ' ok') : '');
 }
 
-function exportBackup(){
-  const payload = {
+function backupPayload(list){
+  return {
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
     appName: 'Drift',
-    habits: habits.map(h => ({
+    habits: list.map(h => ({
       id: h.id,
       name: h.name,
       type: h.type,
@@ -795,17 +796,40 @@ function exportBackup(){
       createdAt: h.createdAt
     }))
   };
+}
 
+function downloadBackup(payload, filename){
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `drift-backup-${todayStr(0)}.json`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+function exportBackup(){
+  downloadBackup(backupPayload(habits), `drift-backup-${todayStr(0)}.json`);
   setBackupMsg('Backup exported.', false);
+}
+
+function refreshRecoveryButton(){
+  try { $('recoveryBtn').hidden = !localStorage.getItem(RECOVERY_KEY); }
+  catch (e) { $('recoveryBtn').hidden = true; }
+}
+
+function exportRecoveryBackup(){
+  try {
+    const raw = localStorage.getItem(RECOVERY_KEY);
+    if(!raw) throw new Error('No recovery backup is available.');
+    const recovered = parseBackupPayload(raw);
+    downloadBackup(backupPayload(recovered), `drift-recovery-${todayStr(0)}.json`);
+    setBackupMsg('Previous backup exported. Import it to recover your earlier habits.', false);
+  } catch (e) {
+    setBackupMsg('Could not export the previous backup.', true);
+  }
 }
 
 function openConfirmModal(title, body, confirmLabel){
@@ -853,6 +877,11 @@ async function handleImportFile(file){
   if(!file) return;
   setBackupMsg('');
 
+  if(file.size > MAX_BACKUP_BYTES){
+    setBackupMsg('Backup is too large (maximum 10 MiB).', true);
+    return;
+  }
+
   let text;
   try {
     text = await file.text();
@@ -869,24 +898,45 @@ async function handleImportFile(file){
     return;
   }
 
-  pendingImportHabits = imported;
+  let baseline;
+  try {
+    baseline = localStorage.getItem('drift-habits');
+  } catch (e) {
+    setBackupMsg('Cannot read your current data. Import cancelled.', true);
+    return;
+  }
+  const originalHabits = habits;
   const ok = await openConfirmModal(
     'Replace current data?',
-    `Import ${imported.length} habit${imported.length === 1 ? '' : 's'} from this backup? This will replace all current habits and history.`
+    `Import ${imported.length} habit${imported.length === 1 ? '' : 's'} from this backup? This will replace all current habits and history. A recovery backup of your current habits will be kept if there are any.`
   );
 
   if(!ok){
-    pendingImportHabits = null;
     setBackupMsg('Import cancelled. Your current data was not changed.', false);
     return;
   }
 
-  habits = pendingImportHabits;
-  pendingImportHabits = null;
+  try {
+    if(localStorage.getItem('drift-habits') !== baseline || habits !== originalHabits){
+      setBackupMsg('Your data changed while confirming. Please import again.', true);
+      return;
+    }
+    // Store the recovery snapshot first. If either write fails, keep current
+    // habits and do not report a successful import. localStorage.setItem is atomic.
+    if(habits.length){
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify(backupPayload(habits)));
+    }
+    localStorage.setItem('drift-habits', JSON.stringify(imported));
+  } catch (e) {
+    refreshRecoveryButton();
+    setBackupMsg('Could not save the imported backup. Your current habits were not replaced.', true);
+    return;
+  }
+  habits = imported;
   editingId = null;
   historyId = null;
   historyCursor = null;
-  saveHabits();
+  refreshRecoveryButton();
   render();
   setBackupMsg(`Imported ${habits.length} habit${habits.length === 1 ? '' : 's'} successfully.`, false);
 }
@@ -1094,6 +1144,8 @@ function init(){
   $('refreshQuote').addEventListener('click', showRandomQuote);
 
   $('exportBtn').addEventListener('click', exportBackup);
+  $('recoveryBtn').addEventListener('click', exportRecoveryBackup);
+  refreshRecoveryButton();
   $('importBtn').addEventListener('click', () => $('importFile').click());
   $('importFile').addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -1107,6 +1159,7 @@ function init(){
 
   // Keep several open tabs in sync instead of letting a stale tab overwrite newer data
   window.addEventListener('storage', (e) => {
+    if(e.key === RECOVERY_KEY || e.key === null) refreshRecoveryButton();
     if(e.key !== 'drift-habits' && e.key !== null) return;
     loadHabits();
     if(editingId && !habits.some(h => h.id === editingId)) editingId = null;

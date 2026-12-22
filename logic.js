@@ -365,6 +365,9 @@ function parseBackupPayload(text){
   if(Array.isArray(data)){
     list = data;
   } else if(data && typeof data === 'object' && Array.isArray(data.habits)){
+    if(Object.hasOwn(data, 'version') && data.version !== 1){
+      throw new Error('Unsupported backup version.');
+    }
     list = data.habits;
   } else {
     throw new Error('Backup must include a habits array.');

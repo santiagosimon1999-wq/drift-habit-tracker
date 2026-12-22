@@ -91,6 +91,80 @@ test('UI flows', { skip: !chromium && 'playwright not installed' }, async (t) =>
     assert.equal(await page.locator('.card').count(), 1);
   });
 
+  const importFile = async (page, name = 'Imported') => {
+    await page.setInputFiles('#importFile', { name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 1, habits: [{ name }] })) });
+    await page.waitForSelector('#confirmModal:not([hidden])');
+  };
+
+  await t.test('successful import preserves a downloadable recovery snapshot', async () => {
+    const { page, errors } = await open();
+    await addHabit(page, 'Keep');
+    await page.click('.check-btn');
+    await importFile(page);
+    await page.click('#confirmOk');
+    await page.waitForSelector('.backup-msg.ok');
+    assert.equal(await page.textContent('.card-name'), 'Imported');
+    await page.reload();
+    assert.equal(await page.textContent('.card-name'), 'Imported');
+    const downloadPromise = page.waitForEvent('download');
+    await page.click('#recoveryBtn');
+    const download = await downloadPromise;
+    const backup = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    assert.equal(backup.habits[0].name, 'Keep');
+    assert.equal(Object.keys(backup.habits[0].log).length, 1);
+    await page.setInputFiles('#importFile', { name: 'recovery.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    await page.click('#confirmOk');
+    assert.equal(await page.textContent('.card-name'), 'Keep');
+    assert.deepEqual(errors, []);
+  });
+
+  for(const key of ['drift-habits', 'drift-pre-import-backup']){
+    await t.test('failed write to ' + key + ' does not replace current data', async () => {
+      const { page, errors } = await open();
+      await addHabit(page, 'Keep');
+      await page.evaluate(key => {
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(k, v){
+          if(k === key) throw new DOMException('Simulated quota failure', 'QuotaExceededError');
+          return original.call(this, k, v);
+        };
+      }, key);
+      await importFile(page);
+      await page.click('#confirmOk');
+      await page.waitForSelector('.backup-msg.error');
+      assert.match(await page.textContent('#backupMsg'), /Could not save/);
+      assert.equal(await page.textContent('.card-name'), 'Keep');
+      await page.reload();
+      assert.equal(await page.textContent('.card-name'), 'Keep');
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  await t.test('import cancels if saved data changes before confirmation', async () => {
+    const { page } = await open();
+    await addHabit(page, 'Keep');
+    await importFile(page);
+    await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem('drift-habits'));
+      saved[0].name = 'Newer data';
+      localStorage.setItem('drift-habits', JSON.stringify(saved));
+    });
+    await page.click('#confirmOk');
+    await page.waitForSelector('.backup-msg.error');
+    assert.match(await page.textContent('#backupMsg'), /data changed/);
+    await page.reload();
+    assert.equal(await page.textContent('.card-name'), 'Newer data');
+  });
+
+  await t.test('large backup is rejected without replacement', async () => {
+    const { page } = await open();
+    await addHabit(page, 'Keep');
+    await page.setInputFiles('#importFile', { name: 'huge.json', mimeType: 'application/json', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) });
+    await page.waitForSelector('.backup-msg.error');
+    assert.match(await page.textContent('#backupMsg'), /too large/);
+    assert.equal(await page.textContent('.card-name'), 'Keep');
+  });
+
   await t.test('week start toggle persists and reorders the calendar', async () => {
     const { page } = await open();
     await addHabit(page, 'Read');
